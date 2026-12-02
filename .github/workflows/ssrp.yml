@@ -5,7 +5,7 @@
 # Author: wukongdaily
 # Blog: wkdaily.cpolar.cn
 #=================================================
-name: Make ShadowsocksPlus+ run files
+name: Make op25 ShadowsocksPlus+ run files
 
 on:
   workflow_dispatch:
