@@ -32,8 +32,6 @@ jobs:
           fi
           echo "PACKAGE_VERSION=$package_version" >> $GITHUB_ENV
           echo "OWRT_VERSION=${package_version#packages-}" >> $GITHUB_ENV
-          wget -O x86_64/depends/libopenssl3.ipk https://github.com/wkccd/build/releases/download/pw1/libopenssl3_3.0.16-1_x86_64.ipk
-          wget -O a53/depends/libopenssl3.ipk https://github.com/wkccd/build/releases/download/pw1/libopenssl3_3.0.16-1_aarch64_cortex-a53.ipk
       - name: Download ipk files for x86_64 and a53
         run: |
           echo "Get PACKAGE_VERSION=$PACKAGE_VERSION"
@@ -201,9 +199,31 @@ jobs:
 
       - name: Create install.sh 
         run: |
-            echo -e "#!/bin/sh\n\nopkg update\nif [ \$? -ne 0 ]; then\n    echo \"update failed\"\n    exit 1\nfi\nopkg install depends/*.ipk --force-depends\nopkg install *.ipk --force-depends" > x86_64/install.sh
+            echo -e "#!/bin/sh\n\napk update\nif [ \$? -ne 0 ]; then\n    echo \"update failed\"\n    exit 1\nfi\napk add --allow-untrusted --force-non-repository depends/*.apk\napk add --allow-untrusted --force-non-repository *.apk" > x86_64/install.sh
             chmod +x x86_64/install.sh
             cp x86_64/install.sh a53/
+
+      - name: Convert ipk files to apk (OpenWrt 25.12)
+        run: |
+          # OpenWrt 25.12 uses apk (.apk, APKv3); .ipk files cannot be installed.
+          curl -sL https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz -o /tmp/APKINDEX.tar.gz
+          tar xzf /tmp/APKINDEX.tar.gz -C /tmp
+          APK_VER=$(grep -a -A1 '^P:apk-tools-static' /tmp/APKINDEX | grep '^V:' | cut -d: -f2)
+          [ -n "$APK_VER" ] || APK_VER="3.0.11-r0"
+          echo "apk-tools-static version: $APK_VER"
+          curl -sL -o /tmp/apk-tools-static.apk "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/apk-tools-static-${APK_VER}.apk"
+          mkdir -p /tmp/apkbin && tar xzf /tmp/apk-tools-static.apk -C /tmp/apkbin
+          APK=/tmp/apkbin/sbin/apk.static
+          "$APK" --version
+          chmod +x .github/scripts/ipk2apk.sh
+          for d in x86_64/depends x86_64 a53/depends a53; do
+            for f in "$d"/*.ipk; do
+              [ -e "$f" ] || continue
+              .github/scripts/ipk2apk.sh "$APK" "$f" "$d"
+              rm -f "$f"
+            done
+            echo "== $d: apk files: $(ls "$d"/*.apk 2>/dev/null | wc -l), ipk left: $(ls "$d"/*.ipk 2>/dev/null | wc -l)"
+          done
 
       - name: Clone makeself repo
         run: |
