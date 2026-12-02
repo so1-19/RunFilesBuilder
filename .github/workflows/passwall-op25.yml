@@ -1,0 +1,153 @@
+#=================================================
+# https://github.com/wukongdaily/RunFilesBuilder
+# Description: Build RunFiles using GitHub Actions
+# Lisence: MIT
+# Author: wukongdaily
+# Blog: wkdaily.cpolar.cn
+#=================================================
+
+name: Make op25 Passwall run files
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
+      - name: Fetch latest release tag from Passwall
+        id: fetch_latest_tag
+        run: |
+          latest_tag=$(curl -s https://api.github.com/repos/Openwrt-Passwall/openwrt-passwall/releases/latest | jq -r '.tag_name')
+          echo "LATEST_TAG=$latest_tag" >> $GITHUB_ENV
+
+      - name: Clone makeself repository
+        run: git clone https://github.com/megastep/makeself.git
+
+      - name: Download latest Passwall files
+        run: |
+          mkdir -p downloads
+          cd downloads
+          # 下载依赖ipk
+          curl -L -o passwall_packages_ipk_x86_64.zip https://github.com/wkccd/storage/releases/download/pw/passwall_packages_ipk_x86_64.zip
+          curl -L -o passwall_packages_ipk_aarch64_cortex-a53.zip https://github.com/wkccd/storage/releases/download/pw/passwall_packages_ipk_aarch64_cortex-a53.zip
+          # 下载主程序luci
+          curl -LO "$(
+            curl -s https://api.github.com/repos/Openwrt-Passwall/openwrt-passwall/releases/latest \
+            | grep -oP '"browser_download_url":\s*"\K[^"]*23\.05-24\.10_luci-app-passwall_.*_all\.ipk'
+          )"
+          # 下载简体中文语言包
+          curl -L -O "$(
+            curl -s https://api.github.com/repos/Openwrt-Passwall/openwrt-passwall/releases/latest \
+            | jq -r '.assets[]
+              | select(.name | test("^23.05-24.10_luci-i18n-passwall-zh-cn_.*\\.ipk$"))
+              | .browser_download_url'
+          )"
+
+      - name: Organize files for x86_64
+        run: |
+          mkdir -p passwall_x86_64/depends passwall_x86_64/main
+          unzip downloads/passwall_packages_ipk_x86_64.zip -d passwall_x86_64/depends
+          rm downloads/passwall_packages_ipk_x86_64.zip
+          cp downloads/23*.ipk passwall_x86_64/main/
+      - name: Organize files for aarch64_cortex-a53
+        run: |
+          mkdir -p passwall_aarch64/depends passwall_aarch64/main
+          unzip downloads/passwall_packages_ipk_aarch64_cortex-a53.zip -d passwall_aarch64/depends
+          rm downloads/passwall_packages_ipk_aarch64_cortex-a53.zip
+          cp downloads/23*.ipk passwall_aarch64/main/
+
+      - name: Convert ipk files to apk (OpenWrt 25.12)
+        run: |
+          # OpenWrt 25.12 uses apk (.apk, APKv3); .ipk files cannot be installed.
+          # Convert every .ipk with apk-tools-static mkpkg (validated in sandbox).
+          curl -sL https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz -o /tmp/APKINDEX.tar.gz
+          tar xzf /tmp/APKINDEX.tar.gz -C /tmp
+          APK_VER=$(grep -a -A1 '^P:apk-tools-static' /tmp/APKINDEX | grep '^V:' | cut -d: -f2)
+          [ -n "$APK_VER" ] || APK_VER="3.0.11-r0"
+          echo "apk-tools-static version: $APK_VER"
+          curl -sL -o /tmp/apk-tools-static.apk "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/apk-tools-static-${APK_VER}.apk"
+          mkdir -p /tmp/apkbin && tar xzf /tmp/apk-tools-static.apk -C /tmp/apkbin
+          APK=/tmp/apkbin/sbin/apk.static
+          "$APK" --version
+          chmod +x .github/scripts/ipk2apk.sh
+          for d in passwall_x86_64/depends passwall_x86_64/main passwall_aarch64/depends passwall_aarch64/main; do
+            for f in "$d"/*.ipk; do
+              [ -e "$f" ] || continue
+              .github/scripts/ipk2apk.sh "$APK" "$f" "$d"
+              rm -f "$f"
+            done
+            echo "== $d: apk files: $(ls "$d"/*.apk 2>/dev/null | wc -l), ipk left: $(ls "$d"/*.ipk 2>/dev/null | wc -l)"
+          done
+
+      - name: Create install.sh scripts
+        run: |
+          cat <<EOF > passwall_x86_64/install.sh
+          #!/bin/sh
+          apk update
+          if [ \$? -ne 0 ]; then
+              echo "update failed。"
+              exit 1
+          fi
+          apk add iptables-mod-tproxy
+          apk add iptables-mod-socket
+          apk add iptables-mod-iprange
+          apk add iptables-mod-conntrack-extra
+          apk add --allow-untrusted --force-non-repository depends/*.apk
+          apk add --allow-untrusted --force-non-repository main/*.apk
+          EOF
+          chmod +x passwall_x86_64/install.sh
+          cp passwall_x86_64/install.sh passwall_aarch64/install.sh
+
+      - name: Move passwall directories to makeself
+        run: |
+          mv passwall_x86_64 makeself/
+          mv passwall_aarch64 makeself/
+
+      - name: Create self-extracting packages
+        run: |
+          cd makeself
+          ./makeself.sh passwall_x86_64/ passwall_x86_64_op25_${{ env.LATEST_TAG }}.run "by github action" ./install.sh
+          ./makeself.sh passwall_aarch64/ passwall_aarch64_a53_op25_${{ env.LATEST_TAG }}.run "by github action" ./install.sh
+
+      - name: Check file sizes
+        run: |
+          ls -lh makeself/passwall_*.run
+
+      - name: Preparing release name
+        run: |
+          release_name=$(TZ="Asia/Shanghai" date +'%Y-%m-%d %H:%M Build')
+          echo "RELEASE_NAME=$release_name" >> $GITHUB_ENV
+
+      - name: Fetch latest release details
+        id: fetch_release_details
+        run: |
+          extra_content="![Github](https://img.shields.io/badge/Passwall.run-123456?logo=github&logoColor=fff&labelColor=green&style=for-the-badge) [![Github](https://img.shields.io/badge/国内加速站下载-FC7C0D?logo=github&logoColor=fff&labelColor=000&style=for-the-badge)](https://wkdaily.cpolar.cn/archives/1) ![GitHub Downloads (all assets, specific tag)](https://img.shields.io/github/downloads/wukongdaily/RunFilesBuilder/${{ env.LATEST_TAG }}-op25/total?style=for-the-badge&labelColor=black&color=%2325c2a0)"
+          echo -e "$extra_content" > release_notes.md
+
+      - name: Print release notes
+        run: |
+          cat release_notes.md
+
+      - name: Generate new tag & release
+        uses: softprops/action-gh-release@master
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ env.LATEST_TAG }}-op25
+          target_commitish: ${{ github.ref_name }}
+          prerelease: false
+          body_path: release_notes.md
+
+      - name: Upload run files as release assets
+        uses: softprops/action-gh-release@v2.1.0
+        with:
+          tag_name: ${{ env.LATEST_TAG }}-op25
+          name: "PassWall-25.12-${{ env.LATEST_TAG }}"
+          files: makeself/passwall_*.run
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
