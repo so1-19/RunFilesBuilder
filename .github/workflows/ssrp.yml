@@ -31,6 +31,7 @@ jobs:
             package_version="packages-25.12"
           fi
           echo "PACKAGE_VERSION=$package_version" >> $GITHUB_ENV
+          echo "OWRT_VERSION=${package_version#packages-}" >> $GITHUB_ENV
           wget -O x86_64/depends/libopenssl3.ipk https://github.com/wkccd/build/releases/download/pw1/libopenssl3_3.0.16-1_x86_64.ipk
           wget -O a53/depends/libopenssl3.ipk https://github.com/wkccd/build/releases/download/pw1/libopenssl3_3.0.16-1_aarch64_cortex-a53.ipk
       - name: Download ipk files for x86_64 and a53
@@ -233,7 +234,7 @@ jobs:
         uses: softprops/action-gh-release@v2.1.0
         with:
           tag_name: "ShadowsocksPlus+"
-          name: SSRP-${{ env.ssrp_version }}
+          name: SSRP-${{ env.OWRT_VERSION }}-${{ env.ssrp_version }}
           body: "![Github](https://img.shields.io/badge/SSRP.run-123456?logo=github&logoColor=fff&labelColor=blue&style=for-the-badge) [![Github](https://img.shields.io/badge/国内加速站下载-FC7C0D?logo=github&logoColor=fff&labelColor=000&style=for-the-badge)](https://wkdaily.cpolar.cn/archives/1) ![GitHub Downloads (all assets, specific tag)](https://img.shields.io/github/downloads/wukongdaily/RunFilesBuilder/ShadowsocksPlus%2B/total?style=for-the-badge&labelColor=black&color=%2325c2a0)"
           files: makeself/*.run
           token: ${{ secrets.GITHUB_TOKEN }}
